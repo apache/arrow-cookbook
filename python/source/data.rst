@@ -572,3 +572,61 @@ using :func:`pyarrow.compute.equal`:
   [
     2
   ]
+
+Projecting a field from a sliced list of structs
+================================================
+
+A column can store a list of structs for each row. To keep the list
+boundaries while selecting one field, project the child values and use
+them to construct a new ``pyarrow.ListArray``.
+
+This fixture represents video candidates returned for separate media
+posts. It uses the list shape from the
+`EasyDown API documentation <https://easydown.org/docs/en/api/common>`_,
+which the contributor maintains. The media address strings are
+placeholders.
+
+.. testcode::
+
+  import pyarrow as pa
+  import pyarrow.compute as pc
+
+  candidate_type = pa.struct([
+      ("quality", pa.string()),
+      ("height", pa.int32()),
+      ("url", pa.string()),
+  ])
+
+  candidates = pa.array(
+      [
+          [{"quality": "360p", "height": 360, "url": "first-address"}],
+          [{"quality": "720p", "height": 720, "url": "second-address"}, None],
+          [],
+          None,
+          [{"quality": "1080p", "height": 1080, "url": "last-address"}],
+      ],
+      type=pa.list_(candidate_type),
+  ).slice(1, 3)
+
+A slice can start at a nonzero child offset. Slice the child array
+to that range and subtract the starting offset from each offset.
+``pyarrow.compute.struct_field`` preserves null structs as null
+values. Pass the original list-level null mask separately so the
+result still distinguishes an empty list from a missing list.
+
+.. testcode::
+
+  offsets = candidates.offsets
+  start = offsets[0].as_py()
+  stop = offsets[-1].as_py()
+  selected = pc.struct_field(candidates.values.slice(start, stop - start), "quality")
+  rebased = pc.subtract(offsets, pa.scalar(start, type=offsets.type))
+  qualities = pa.ListArray.from_arrays(rebased, selected, mask=candidates.is_null())
+
+  assert qualities.type == pa.list_(pa.string())
+  assert qualities.offsets.to_pylist() == [0, 2, 2, 2]
+  print(qualities.to_pylist())
+
+.. testoutput::
+
+  [['720p', None], [], None]
